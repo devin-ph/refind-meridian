@@ -1,0 +1,15 @@
+# Copy to entries.conf (not tracked) and fill in your root UUID (`findmnt -no UUID /`) and the
+# PARTUUID of the ESP that holds Windows (`lsblk -o NAME,PARTUUID`). Use intel-ucode.img on Intel.
+# Icons are the Meridian cards; each card carries its own name, so rEFInd's label stays hidden.
+
+menuentry "Arch Linux" {
+    icon     /EFI/refind/themes/meridian/icons/os_arch.png
+    loader   /vmlinuz-linux
+    options  "root=UUID=<your-root-uuid> rw quiet initrd=\amd-ucode.img initrd=\initramfs-linux.img"
+}
+
+menuentry "Windows" {
+    icon     /EFI/refind/themes/meridian/icons/os_win.png
+    volume   <windows-esp-partuuid>
+    loader   /EFI/Microsoft/Boot/bootmgfw.efi
+}

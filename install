@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Install the Meridian boot screen into /boot/EFI/refind.
+#
+#   sudo ./install            back up, check, then install
+#   sudo ./install --dry-run  print what would happen and change nothing
+#
+# refind.conf and entries.conf are first copied to ~/refind-themes-backup/<timestamp>/ of the
+# user who ran sudo, and each copy is compared with its original before anything is replaced.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+esp=/boot
+refind=$esp/EFI/refind
+dry=0; [[ ${1:-} == --dry-run ]] && dry=1
+
+die() { echo "install: $*" >&2; exit 1; }
+run() { echo "  $*"; (( dry )) || "$@"; }
+
+(( dry )) || [[ $EUID -eq 0 ]] || die "run with sudo (or --dry-run)"
+owner=${SUDO_USER:-$(id -un)}
+home=$(getent passwd "$owner" | cut -d: -f6)
+backup=$home/refind-themes-backup/$(date +%Y%m%d-%H%M%S)
+
+# --- checks: refuse to install anything that would leave the machine without a working entry
+[[ -f $refind/refind_x64.efi ]] || die "$refind/refind_x64.efi not found; is the ESP mounted at $esp?"
+for f in background.png selection_big.png selection_small.png icons/os_arch.png icons/os_win.png theme.conf; do
+    [[ -s $here/dist/meridian/$f ]] || die "dist/meridian/$f missing; run ./build.py first"
+done
+[[ -f $here/entries.conf ]] || die "entries.conf missing; copy entries.conf.example and fill it in"
+loader=$(sed -n '/menuentry "Arch Linux"/,/}/s/^\s*loader\s\+//p' "$here/entries.conf")
+[[ -f $esp$loader ]] || die "Arch loader $esp$loader not found"
+grep -q 'initrd=\\initramfs-linux.img' "$here/entries.conf" || die "Arch options carry no initramfs"
+winvol=$(sed -n '/menuentry "Windows"/,/}/s/^\s*volume\s\+//p' "$here/entries.conf")
+[[ -z $winvol ]] || blkid -t PARTUUID="$winvol" >/dev/null 2>&1 || (( dry )) \
+    || die "no partition with PARTUUID $winvol for the Windows entry"
+
+echo "Backup -> $backup"
+run mkdir -p "$backup"
+run cp -a "$refind/refind.conf" "$backup/refind.conf"
+[[ -f $refind/entries.conf ]] && run cp -a "$refind/entries.conf" "$backup/entries.conf"
+if (( ! dry )); then
+    cmp -s "$refind/refind.conf" "$backup/refind.conf" || die "backup of refind.conf differs"
+    [[ ! -f $refind/entries.conf ]] || cmp -s "$refind/entries.conf" "$backup/entries.conf" || die "backup of entries.conf differs"
+    chown -R "$owner:" "$home/refind-themes-backup"
+fi
+
+echo "Install"
+# the theme lands under a temporary name and is swapped in whole, so rEFInd never sees half of it
+run rm -rf "$refind/themes/.meridian.new"
+run cp -r "$here/dist/meridian" "$refind/themes/.meridian.new"
+run rm -rf "$refind/themes/meridian"
+run mv "$refind/themes/.meridian.new" "$refind/themes/meridian"
+run install -m 0644 "$here/entries.conf" "$refind/entries.conf"
+run install -m 0644 "$here/refind.conf" "$refind/refind.conf.new"
+run mv "$refind/refind.conf.new" "$refind/refind.conf"
+
+run sync
+
+echo "Done. Old files are in $backup"
+echo "To undo: sudo cp $backup/refind.conf $refind/refind.conf"

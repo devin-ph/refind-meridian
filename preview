@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Boot rEFInd with this theme in QEMU/OVMF from a throwaway ESP and save a screenshot.
+# Never touches /boot: the ESP is built in a temp dir from the repo and the installed refind_x64.efi.
+# Usage: ./preview [out.png]      (needs qemu-base, edk2-ovmf, refind, imagemagick)
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=${1:-$here/screenshot.png}
+work=$(mktemp -d); trap 'kill $qpid 2>/dev/null || true; rm -rf "$work"' EXIT
+esp=$work/esp; r=$esp/EFI/BOOT
+mkdir -p "$r/themes" "$esp/EFI/Microsoft/Boot"
+cp /usr/share/refind/refind_x64.efi "$r/BOOTX64.EFI"
+cp -r /usr/share/refind/icons "$r/icons"
+cp -r "$here/dist/meridian" "$r/themes/"
+cp "$here/refind.conf" "$r/refind.conf"
+echo 'resolution 1920 1080' >> "$r/refind.conf"
+# Same entries, pointed at stand-in loaders on the fake ESP (no Windows partition here).
+entries=$here/entries.conf; [[ -f $entries ]] || entries=$here/entries.conf.example
+sed -e '/^\s*volume/d' -e 's#/EFI/refind/#/EFI/BOOT/#' "$entries" > "$r/entries.conf"
+: > "$esp/vmlinuz-linux"; : > "$esp/EFI/Microsoft/Boot/bootmgfw.efi"
+cp /usr/share/edk2/x64/OVMF_VARS.4m.fd "$work/vars.fd"
+qemu-system-x86_64 -machine q35 -m 512 -display none -vga std \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
+  -drive if=pflash,format=raw,file="$work/vars.fd" \
+  -drive file=fat:rw:"$esp",format=raw \
+  -monitor unix:"$work/mon",server,nowait -net none &
+qpid=$!
+mon() { python3 -Ic "import socket,sys,time;s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);time.sleep(.3);s.recv(4096);s.sendall((sys.argv[2]+chr(10)).encode());time.sleep(.5)" "$work/mon" "$1"; }
+sleep "${PREVIEW_WAIT:-12}"
+for key in ${PREVIEW_KEYS:-}; do mon "sendkey $key"; sleep 1; done
+mon "screendump $work/shot.ppm"; sleep 1
+magick "$work/shot.ppm" "$out"
+echo "$out"
